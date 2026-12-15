@@ -1541,17 +1541,27 @@ static int dwc3_probe(struct platform_device *pdev)
 		goto skip_clk_reset;
 
 	if (dev->of_node) {
-		dwc->num_clks = ARRAY_SIZE(dwc3_core_clks);
+		int i;
+		unsigned int found = 0;
 
-		ret = clk_bulk_get(dev, dwc->num_clks, dwc->clks);
-		if (ret == -EPROBE_DEFER)
-			return ret;
-		/*
-		 * Clocks are optional, but new DT platforms should support all
-		 * clocks as required by the DT-binding.
-		 */
-		if (ret)
-			dwc->num_clks = 0;
+		/* alioth: DT 可能只提供部分时钟，逐个获取，缺的跳过 */
+		for (i = 0; i < (int)ARRAY_SIZE(dwc3_core_clks); i++) {
+			struct clk *c = devm_clk_get(dev, dwc3_core_clks[i].id);
+
+			if (IS_ERR(c)) {
+				if (PTR_ERR(c) == -EPROBE_DEFER)
+					return (int)PTR_ERR(c);
+				dev_info(dev, "alioth: skip missing clk '%s'\n",
+					 dwc3_core_clks[i].id);
+				continue;
+			}
+			dwc->clks[found].clk = c;
+			dwc->clks[found].id = dwc3_core_clks[i].id;
+			found++;
+		}
+		dwc->num_clks = found;
+		dev_info(dev, "alioth: %u/%d core clocks available\n",
+			 found, (int)ARRAY_SIZE(dwc3_core_clks));
 	}
 
 	ret = reset_control_deassert(dwc->reset);

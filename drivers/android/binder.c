@@ -84,6 +84,30 @@
 #include "binder_trace.h"
 #include "dbitmap.h"
 
+#ifdef CONFIG_ACCESS_TOKENID
+struct binder_feature_set {
+	__u64 feature_set;
+};
+
+struct access_token {
+	__u64 sender_tokenid;
+	__u64 first_tokenid;
+	__u64 reserved[2];
+};
+
+struct binder_sender_info {
+	struct access_token tokens;
+	__u64 sender_pid_nr;
+};
+
+#define BINDER_FEATURE_SET _IOWR('b', 30, struct binder_feature_set)
+#define BINDER_GET_ACCESS_TOKEN _IOWR('b', 31, struct access_token)
+#define BINDER_GET_SENDER_INFO _IOWR('b', 32, struct binder_sender_info)
+#define BINDER_OHOS_FEATURE_ACCESS_TOKENID (1ULL << 0)
+#define BINDER_OHOS_FEATURE_SENDER_INFO    (1ULL << 2)
+#define BINDER_CURRENT_FEATURE_SET (BINDER_OHOS_FEATURE_ACCESS_TOKENID | BINDER_OHOS_FEATURE_SENDER_INFO)
+#endif
+
 static HLIST_HEAD(binder_deferred_list);
 static DEFINE_MUTEX(binder_deferred_lock);
 
@@ -622,6 +646,10 @@ struct binder_thread {
 	atomic_t tmp_ref;
 	bool is_dead;
 	struct task_struct *task;
+#ifdef CONFIG_ACCESS_TOKENID
+	struct access_token tokens;
+	__u64 sender_pid_nr;
+#endif
 };
 
 struct binder_transaction {
@@ -650,6 +678,11 @@ struct binder_transaction {
 	 * during thread teardown
 	 */
 	spinlock_t lock;
+#ifdef CONFIG_ACCESS_TOKENID
+	u64 sender_tokenid;
+	u64 first_tokenid;
+	__u64 sender_pid_nr;
+#endif
 };
 
 /**
@@ -3342,6 +3375,11 @@ static void binder_transaction(struct binder_proc *proc,
 	else
 		t->from = NULL;
 	t->sender_euid = task_euid(proc->tsk);
+#ifdef CONFIG_ACCESS_TOKENID
+	t->sender_tokenid = current->token;
+	t->first_tokenid = current->ftoken;
+	t->sender_pid_nr = task_tgid_nr(current);
+#endif
 	t->to_proc = target_proc;
 	t->to_thread = target_thread;
 	t->code = tr->code;
@@ -4676,6 +4714,13 @@ retry:
 		if (t_from)
 			binder_thread_dec_tmpref(t_from);
 		t->buffer->allow_user_free = 1;
+#ifdef CONFIG_ACCESS_TOKENID
+		binder_inner_proc_lock(thread->proc);
+		thread->tokens.sender_tokenid = t->sender_tokenid;
+		thread->tokens.first_tokenid = t->first_tokenid;
+		thread->sender_pid_nr = t->sender_pid_nr;
+		binder_inner_proc_unlock(thread->proc);
+#endif
 		if (cmd != BR_REPLY && !(t->flags & TF_ONE_WAY)) {
 			binder_inner_proc_lock(thread->proc);
 			t->to_parent = thread->transaction_stack;
@@ -5307,6 +5352,59 @@ static long binder_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		binder_thread_release(proc, thread);
 		thread = NULL;
 		break;
+#ifdef CONFIG_ACCESS_TOKENID
+	case BINDER_FEATURE_SET: {
+		struct binder_feature_set __user *features = ubuf;
+
+		if (size != sizeof(struct binder_feature_set)) {
+			ret = -EINVAL;
+			goto err;
+		}
+		if (put_user((__u64)BINDER_CURRENT_FEATURE_SET, &features->feature_set)) {
+			ret = -EFAULT;
+			goto err;
+		}
+		ret = 0;
+		break;
+	}
+	case BINDER_GET_ACCESS_TOKEN: {
+		struct access_token at = { 0 };
+
+		if (size != sizeof(struct access_token)) {
+			ret = -EINVAL;
+			goto err;
+		}
+		binder_inner_proc_lock(proc);
+		at.sender_tokenid = thread->tokens.sender_tokenid;
+		at.first_tokenid = thread->tokens.first_tokenid;
+		binder_inner_proc_unlock(proc);
+		if (copy_to_user(ubuf, &at, sizeof(at))) {
+			ret = -EFAULT;
+			goto err;
+		}
+		ret = 0;
+		break;
+	}
+	case BINDER_GET_SENDER_INFO: {
+		struct binder_sender_info info = { 0 };
+
+		if (size != sizeof(struct binder_sender_info)) {
+			ret = -EINVAL;
+			goto err;
+		}
+		binder_inner_proc_lock(proc);
+		info.tokens.sender_tokenid = thread->tokens.sender_tokenid;
+		info.tokens.first_tokenid = thread->tokens.first_tokenid;
+		info.sender_pid_nr = thread->sender_pid_nr;
+		binder_inner_proc_unlock(proc);
+		if (copy_to_user(ubuf, &info, sizeof(info))) {
+			ret = -EFAULT;
+			goto err;
+		}
+		ret = 0;
+		break;
+	}
+#endif
 	case BINDER_VERSION: {
 		struct binder_version __user *ver = ubuf;
 

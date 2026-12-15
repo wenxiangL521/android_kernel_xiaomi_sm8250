@@ -31,6 +31,60 @@
 #include "pnode.h"
 #include "internal.h"
 
+/* OHOS hmdfs/sharefs 模拟：storage_daemon 每次启动用户都会挂这两种文件系统，
+ * Linux 没有，用 tmpfs + bind 顶出本地视图。 */
+static long ohos_fs_emu_mount(const char *dev, const char __user *udir,
+			      const char *type, unsigned long flags)
+{
+	static const char * const views[] = {
+		"device_view/local", "merge_view", "cloud_merge_view",
+	};
+	char *dir, *p;
+	mm_segment_t old_fs;
+	long ret;
+	int i;
+
+	dir = strndup_user(udir, PATH_MAX);
+	if (IS_ERR(dir)) {
+		return PTR_ERR(dir);
+	}
+	p = kmalloc(PATH_MAX, GFP_KERNEL);
+	if (!p) {
+		kfree(dir);
+		return -ENOMEM;
+	}
+	old_fs = get_fs();
+	set_fs(KERNEL_DS);
+	if (!strcmp(type, "sharefs")) {
+		ret = do_mount(dev, (const char __user *)dir, NULL, MS_BIND, NULL);
+		goto out;
+	}
+	ret = do_mount("hmdfs", (const char __user *)dir, "tmpfs",
+		       flags & (MS_NOSUID | MS_NODEV | MS_NOEXEC), "mode=0711");
+	if (ret) {
+		goto out;
+	}
+	snprintf(p, PATH_MAX, "%s/device_view", dir);
+	do_mkdirat(AT_FDCWD, (const char __user *)p, 0711);
+	for (i = 0; i < ARRAY_SIZE(views); i++) {
+		snprintf(p, PATH_MAX, "%s/%s", dir, views[i]);
+		do_mkdirat(AT_FDCWD, (const char __user *)p, 0711);
+		ret = do_mount(dev, (const char __user *)p, NULL, MS_BIND, NULL);
+		if (ret) {
+			pr_warn("ohos_fs_emu: bind %s -> %s failed %ld\n", dev, p, ret);
+			break;
+		}
+	}
+out:
+	set_fs(old_fs);
+	if (ret) {
+		pr_warn("ohos_fs_emu: %s %s -> %s failed %ld\n", type, dev, dir, ret);
+	}
+	kfree(p);
+	kfree(dir);
+	return ret;
+}
+
 /* Maximum number of mounts in a mount namespace */
 unsigned int sysctl_mount_max __read_mostly = 100000;
 
@@ -3192,7 +3246,12 @@ int ksys_mount(char __user *dev_name, char __user *dir_name, char __user *type,
 	if (IS_ERR(options))
 		goto out_data;
 
-	ret = do_mount(kernel_dev, dir_name, kernel_type, flags, options);
+	if (kernel_type && kernel_dev && !(flags & (MS_REMOUNT | MS_BIND)) &&
+	    (!strcmp(kernel_type, "hmdfs") || !strcmp(kernel_type, "sharefs"))) {
+		ret = ohos_fs_emu_mount(kernel_dev, dir_name, kernel_type, flags);
+	} else {
+		ret = do_mount(kernel_dev, dir_name, kernel_type, flags, options);
+	}
 
 	kfree(options);
 out_data:
@@ -3203,6 +3262,10 @@ out_type:
 	return ret;
 }
 
+
+
+static long ohos_fs_emu_mount(const char *dev, const char __user *udir,
+			      const char *type, unsigned long flags);
 SYSCALL_DEFINE5(mount, char __user *, dev_name, char __user *, dir_name,
 		char __user *, type, unsigned long, flags, void __user *, data)
 {

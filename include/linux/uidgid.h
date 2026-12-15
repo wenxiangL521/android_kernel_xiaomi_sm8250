@@ -189,3 +189,7 @@ static inline bool kgid_has_mapping(struct user_namespace *ns, kgid_t gid)
 #endif /* CONFIG_USER_NS */
 
 #endif /* _LINUX_UIDGID_H */
+
+#ifndef NWEBSPAWN_UID
+#define NWEBSPAWN_UID KUIDT_INIT(3081)
+#endif

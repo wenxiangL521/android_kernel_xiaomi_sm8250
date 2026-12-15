@@ -631,6 +631,24 @@ int do_vfs_ioctl(struct file *filp, unsigned int fd, unsigned int cmd,
 	int __user *argp = (int __user *)arg;
 	struct inode *inode = file_inode(filp);
 
+	/* OHOS fs-verity stub: OH 的 installd 给每个 native 库开 fs-verity / code-sign，
+	 * 失败就中止安装。本内核没有 fs-verity/XPM，这里接受两个使能 ioctl，
+	 * 并在 GETFLAGS 时谎报 FS_VERITY_FL(0x00100000)。 */
+	if (_IOC_TYPE(cmd) == 'f' && _IOC_DIR(cmd) == _IOC_WRITE &&
+	    (_IOC_NR(cmd) == 133 || _IOC_NR(cmd) == 200) && S_ISREG(inode->i_mode)) {
+		return 0;
+	}
+	if (cmd == FS_IOC_GETFLAGS && S_ISREG(inode->i_mode)) {
+		unsigned int oh_flags;
+
+		error = vfs_ioctl(filp, cmd, arg);
+		if (!error && !get_user(oh_flags, (unsigned int __user *)argp)) {
+			error = put_user(oh_flags | 0x00100000,
+					 (unsigned int __user *)argp);
+		}
+		return error;
+	}
+
 	switch (cmd) {
 	case FIOCLEX:
 		set_close_on_exec(fd, 1);

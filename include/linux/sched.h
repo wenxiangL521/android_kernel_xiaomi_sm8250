@@ -1538,6 +1538,9 @@ struct task_struct {
 	 */
 	randomized_struct_fields_end
 
+	u64 token;
+	u64 ftoken;
+
 	/* CPU-specific state of this task: */
 	struct thread_struct		thread;
 
